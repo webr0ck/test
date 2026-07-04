@@ -25,14 +25,18 @@ Last updated: 2026-07-04
 - Stopped the temporary smoke-test server cleanly.
 - Attempted `git init`; sandbox blocked creation of `.git`.
 - Reran `git init` with approval; local Git repository was initialized.
+- Attempted `git add`; sandbox blocked writing `.git/index.lock`.
+- Reran `git add` with approval; project files were staged.
+- Attempted `git commit`; sandbox blocked writing `.git/index.lock`.
+- Reran `git commit` with approval; created initial commit `fee6091` (`Initial local test API server`).
 
 ## In Progress
 
-- Creating initial local commit.
+- Committing final status tracker update.
 
 ## To Do
 
-- Create initial local commit.
+- Commit final status tracker update.
 - Update this file after each completed step.
 
 ## Notes
@@ -43,3 +47,4 @@ Last updated: 2026-07-04
 - Local socket binding may require approval in the managed sandbox.
 - Sandbox-local `curl` could not connect to the temporary server; approved local networking worked.
 - Git initialization may require approval because `.git` creation was blocked by the managed filesystem.
+- Git staging and commits may require approval because writing `.git` metadata was blocked by the managed filesystem.
