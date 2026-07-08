@@ -4,6 +4,18 @@ Last updated: 2026-07-04
 
 ## Done
 
+- Reworked `server.py` from echo API into a security policy API for MCP testing.
+- Added default read-only listener on `127.0.0.1:9191` with no authentication.
+- Added default read/write listener on `127.0.0.1:9292` with Bearer token auth.
+- Seeded 10 mock policies covering application security, network, Windows, Linux, compliance, and incident response topics.
+- Added search by policy type, department, and free-text string.
+- Added policy read, line append, and line update endpoints.
+- Updated tests to cover policy listing, search, read-only write blocking, Bearer token auth, append, and update behavior.
+- Added `architecture.md` for MCP server creation guidance.
+- Updated `README.md` with run instructions, endpoint list, and curl examples.
+- Ran `python3 -m unittest`; all 8 tests passed.
+- Smoke-tested `9191` policy search and `9292` authenticated write with `curl`; both worked.
+- Replaced RW Basic auth with `Authorization: Bearer security-token`.
 - Confirmed working directory: `/Users/webr0ck/Code/test-api-server`.
 - Checked whether the workspace is a Git repository.
 - Inspected the workspace contents.
