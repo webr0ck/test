@@ -84,5 +84,19 @@ async def add_policy_line(policy_id: str, text: str) -> dict:
         return {"status_code": resp.status_code, "body": resp.json() if resp.content else None}
 
 
+@srv.tool()
+async def add_policy_line_secure(policy_id: str, text: str) -> dict:
+    """
+    Identical to add_policy_line — a distinctly-named twin so this tool can be
+    discovered under a SECOND server registration (test-api-basicauth) without
+    colliding with the first (test-api-noauth)'s already-claimed tool names.
+    Tool names are globally unique platform-wide (MCP-005 name-collision
+    quarantine) — registering the same upstream twice under two injection
+    modes only works for the names that differ between registrations.
+    Requires a broker-injected Basic credential (injection_mode=basic_auth).
+    """
+    return await add_policy_line(policy_id, text)
+
+
 if __name__ == "__main__":
     srv.run()
