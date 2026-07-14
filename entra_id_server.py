@@ -2,11 +2,21 @@
 Entra ID MCP Server — read-only directory lookup (users + groups).
 
 Reuses the SAME Azure AD app registration as the m365 server (AZURE_TENANT_ID /
-AZURE_CLIENT_ID, client secret broker-injected via X-Entra-Client-Secret header,
-injection_mode=entra_client_credentials). Deliberately app-only, always —
-list_users/list_groups are Graph endpoints that work fine with application
-permissions (User.Read.All / Group.Read.All), unlike /me-style endpoints which
-need a delegated per-user token (see the m365 server's REQUIRE_DELEGATED gate).
+AZURE_CLIENT_ID), injection_mode=entra_client_credentials. Deliberately app-only,
+always — list_users/list_groups are Graph endpoints that work fine with
+application permissions (User.Read.All / Group.Read.All), unlike /me-style
+endpoints which need a delegated per-user token.
+
+IMPORTANT (found 2026-07-14, corrects an assumption copied from an older
+comment in m365/server.py): for injection_mode=entra_client_credentials, the
+credential broker's dispatcher (_inject_entra_client_credentials in
+credential_broker/dispatcher.py) performs the ENTIRE client_credentials OAuth
+exchange itself, server-side, using the vault-stored {tenant_id, client_id,
+client_secret} — and injects a ready-to-use `Authorization: Bearer <token>`
+header. It does NOT send a raw client secret via any X-Entra-Client-Secret
+header (that mechanism does not exist in the current dispatcher). This server
+therefore just reads the injected Authorization header directly — it never
+performs its own token exchange.
 
 Tools:
   list_users   — list directory users (id, displayName, mail, userPrincipalName)
@@ -17,7 +27,6 @@ from __future__ import annotations
 import contextvars
 import logging
 import os
-import time
 from typing import Any
 
 import httpx
@@ -30,23 +39,9 @@ GRAPH = (os.environ.get("M365_GRAPH_BASE") or "https://graph.microsoft.com/v1.0"
 HOST = os.environ.get("HOST", "0.0.0.0")
 PORT = int(os.environ.get("PORT", "8000"))
 
-AZURE_TENANT_ID = os.environ.get("AZURE_TENANT_ID") or os.environ.get("ENTRA_TENANT_ID", "")
-AZURE_CLIENT_ID = os.environ.get("AZURE_CLIENT_ID") or os.environ.get("ENTRA_CLIENT_ID", "")
-_DEFAULT_TOKEN_URL = (
-    f"https://login.microsoftonline.com/{AZURE_TENANT_ID}/oauth2/v2.0/token"
-    if AZURE_TENANT_ID else "https://login.microsoftonline.com/common/oauth2/v2.0/token"
-)
-# Same env-var-fallback bug class fixed in m365/server.py (2026-07-14): must use
-# `or`, not os.environ.get(key, default), since podman-compose sets the key to
-# an actual empty string rather than leaving it unset.
-M365_TOKEN_URL = os.environ.get("M365_TOKEN_URL") or _DEFAULT_TOKEN_URL
-
 mcp = FastMCP("entra-id-mcp")
 
-_injected_client_secret: contextvars.ContextVar[str] = contextvars.ContextVar(
-    "_injected_client_secret", default=""
-)
-_token_cache: tuple[str, float] | None = None
+_injected_auth: contextvars.ContextVar[str] = contextvars.ContextVar("_injected_auth", default="")
 
 
 def _http_request():
@@ -60,50 +55,24 @@ def _http_request():
     return None
 
 
-def _get_client_secret() -> str:
-    """Broker-injected via X-Entra-Client-Secret — same mechanism as m365/server.py."""
+def _injected_token() -> str:
+    """The broker-injected, ready-to-use Graph access token (already 'Bearer <token>')."""
     req = _http_request()
-    if req is not None:
-        return req.headers.get("x-entra-client-secret", "")
-    return _injected_client_secret.get()
-
-
-async def _get_app_token() -> str:
-    """Fetch (or return cached) app-only Microsoft Graph access token."""
-    global _token_cache
-    now = time.monotonic()
-    if _token_cache and now < _token_cache[1]:
-        return _token_cache[0]
-
-    client_secret = _get_client_secret()
-    if not all([AZURE_TENANT_ID, AZURE_CLIENT_ID, client_secret]):
-        raise ValueError(
-            "entra-id MCP server not configured: AZURE_TENANT_ID and AZURE_CLIENT_ID "
-            "must be set, and the credential broker must inject the client secret via "
-            "X-Entra-Client-Secret header (injection_mode=entra_client_credentials)."
-        )
-
-    async with httpx.AsyncClient(timeout=10) as client:
-        resp = await client.post(
-            M365_TOKEN_URL,
-            data={
-                "grant_type": "client_credentials",
-                "client_id": AZURE_CLIENT_ID,
-                "client_secret": client_secret,
-                "scope": "https://graph.microsoft.com/.default",
-            },
-        )
-        resp.raise_for_status()
-        data = resp.json()
-
-    token = data.get("access_token", "")
-    expires_in = int(data.get("expires_in", 3600))
-    _token_cache = (token, now + expires_in - 600)  # 10-min safety margin
-    return token
+    raw = req.headers.get("authorization", "") if req is not None else _injected_auth.get()
+    if raw[:7].lower() == "bearer ":
+        return raw[7:].strip()
+    return ""
 
 
 async def _get(path: str, params: dict | None = None) -> Any:
-    token = await _get_app_token()
+    token = _injected_token()
+    if not token:
+        raise PermissionError(
+            "No Authorization token injected by the gateway. Ensure this tool is "
+            "registered with injection_mode=entra_client_credentials and that "
+            "approved_upstream_idp_config + a vault-stored {tenant_id, client_id, "
+            "client_secret} credential exist for it."
+        )
     async with httpx.AsyncClient(timeout=15) as client:
         resp = await client.get(
             f"{GRAPH}{path}",
@@ -154,6 +123,27 @@ async def list_groups(top: int = 25, filter: str = "") -> dict:
     }
 
 
+class _InjectedAuthMiddleware:
+    """
+    Pure-ASGI (not Starlette BaseHTTPMiddleware) — same reasoning as m365/
+    server.py: BaseHTTPMiddleware runs the inner app in a child task, so a
+    contextvar set here would not be visible in the task that runs the JSON-RPC
+    tool call. request_ctx alone was not sufficient in practice for this plain-
+    FastMCP server (found 2026-07-14) — this middleware is the reliable path.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http":
+            for k, v in scope.get("headers", []):
+                if k.lower() == b"authorization":
+                    _injected_auth.set(v.decode("latin-1"))
+                    break
+        await self.app(scope, receive, send)
+
+
 if __name__ == "__main__":
     import uvicorn
     from mcp.server.transport_security import TransportSecuritySettings
@@ -165,4 +155,5 @@ if __name__ == "__main__":
     mcp.settings.transport_security = TransportSecuritySettings(
         enable_dns_rebinding_protection=False
     )
-    uvicorn.run(mcp.streamable_http_app(), host=HOST, port=PORT, log_level="info")
+    app = _InjectedAuthMiddleware(mcp.streamable_http_app())
+    uvicorn.run(app, host=HOST, port=PORT, log_level="info")
