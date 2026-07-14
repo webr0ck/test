@@ -304,13 +304,13 @@ class TestApiHandler(BaseHTTPRequestHandler):
             self._send_error(HTTPStatus.FORBIDDEN, "Read-only listener does not allow writes")
             return False
 
-        if self._has_valid_bearer_token():
+        if self._has_valid_bearer_token() or self._has_valid_basic_auth():
             return True
 
         self.send_response(HTTPStatus.UNAUTHORIZED)
         self.send_header("content-type", "application/json; charset=utf-8")
         self.send_header("www-authenticate", 'Bearer realm="security-department"')
-        payload = json.dumps({"error": "Bearer token required", "status": HTTPStatus.UNAUTHORIZED.value}).encode("utf-8")
+        payload = json.dumps({"error": "Bearer token or Basic credentials required", "status": HTTPStatus.UNAUTHORIZED.value}).encode("utf-8")
         self.send_header("content-length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
@@ -323,6 +323,22 @@ class TestApiHandler(BaseHTTPRequestHandler):
 
         token = header.removeprefix("Bearer ").strip()
         return token == self.bearer_token
+
+    def _has_valid_basic_auth(self) -> bool:
+        # Added for mcp-security-platform onboarding acceptance test (2026-07-14):
+        # lets the MCP wrapper exercise the platform's basic_auth injection mode
+        # against the same write endpoint, alongside the original Bearer scheme.
+        import base64
+
+        header = self.headers.get("authorization", "")
+        if not header.startswith("Basic "):
+            return False
+        try:
+            decoded = base64.b64decode(header.removeprefix("Basic ").strip()).decode("utf-8")
+            username, _, password = decoded.partition(":")
+        except Exception:
+            return False
+        return username == getattr(self, "basic_username", "security-department") and password == self.bearer_token
 
     def _read_json_body(self) -> Any | None:
         raw_length = self.headers.get("content-length", "0")
