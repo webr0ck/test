@@ -66,3 +66,8 @@ python3 -m unittest
 ## MCP Design Notes
 
 See `architecture.md` for the server contract and suggested MCP tool mapping.
+
+Additional streamable-HTTP services:
+
+- `test-api-policy-server/` provides read-only policy discovery.
+- `test-api-policy-editor/` provides separately authenticated policy-line writes.
